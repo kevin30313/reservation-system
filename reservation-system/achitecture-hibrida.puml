@@ -1,0 +1,178 @@
+@startuml
+skinparam dpi 180
+skinparam shadowing true
+skinparam linetype ortho
+skinparam nodesep 65
+skinparam ranksep 85
+skinparam componentStyle rectangle
+
+skinparam package {
+  BackgroundColor #FAFBFD
+  BorderColor #A3AED0
+  FontSize 13
+  FontName "Segoe UI"
+  FontColor #34495E
+  Shadowing true
+  Rounded true
+}
+
+skinparam component {
+  FontSize 12
+  FontName "Segoe UI"
+  FontColor #2C3E50
+  BackgroundColor<<API>> #D6EAF8
+  BackgroundColor<<Service>> #FCF3CF
+  BackgroundColor<<Broker>> #D5F5E3
+  BackgroundColor<<DB>> #D6DBDF
+  BackgroundColor<<Backup>> #FDEBD0
+  BackgroundColor<<Storage>> #EBF5FB
+  BackgroundColor<<Security>> #E8F8F5
+  BackgroundColor<<OnPrem>> #EAECEE
+  BackgroundColor<<DNS>> #D1F2EB
+  BackgroundColor<<Compute>> #FEF9E7
+
+  BorderColor<<API>> #2980B9
+  BorderColor<<Service>> #D4AC0D
+  BorderColor<<Broker>> #27AE60
+  BorderColor<<DB>> #566573
+  BorderColor<<Backup>> #EB984E
+  BorderColor<<Storage>> #3498DB
+  BorderColor<<Security>> #1ABC9C
+  BorderColor<<OnPrem>> #34495E
+  BorderColor<<DNS>> #148F77
+  BorderColor<<Compute>> #F1C40F
+
+  Shadowing true
+  Rounded true
+}
+
+actor Usuario <<actor>> #2E86C1
+
+package "On-Premise Infrastructure" <<OnPrem>> {
+    component LegacySystem <<Service>> as LegacySvc
+    component LocalDB <<DB>> as LocalDB
+    note top: Sistemas y datos sensibles\nque no se migran
+}
+
+package "DNS" <<DNS>> {
+    component Route53 as Route53
+    note right: Resuelve nombres de dominio
+}
+
+package "AWS VPC" {
+    note right: Red privada y aislada\ncon Security Groups
+    
+    component VPN_Gateway as VPN
+    note right: Conexión segura a on-premise\n(Site-to-Site VPN)
+
+    package "API Gateway\n(Amazon API Gateway)" <<API>> {
+      component ApiGateway as APIGW
+      note right: Costo bajo,\nescalado automático
+    }
+    
+    component LoadBalancer as ALB <<Service,balancer>>
+    note right: Application Load Balancer\nDistribuye el tráfico
+
+    package "Microservicios\n(EC2 + ECS)" <<Compute>> {
+        note top: Instancias EC2 lanzadas desde AMI\n gestionadas por ECS
+        component ECS as ECS
+        component AutoScalingGroup as ASG
+        package "Availability Zone 1" {
+            component UserService <<Service,user>> as UserSvc
+            component SpaceService <<Service,box>> as SpaceSvc
+            component ReservationService <<Service,calendar>> as ResSvc
+            component LegacyAccessService <<Service,server>> as LegacyAccessSvc
+        }
+        package "Availability Zone 2" {
+            component NotificationService <<Service,bell>> as NotifSvc
+        }
+    }
+
+    package "Bases de Datos" {
+        package "Availability Zone 1" {
+            component PostgreSQL <<DB,database>> as Postgres
+            note right: Amazon RDS PostgreSQL\nPrimary Instance
+        }
+        package "Availability Zone 2" {
+            component PostgreSQL_Replica <<DB,database>> as Postgres_Replica
+            note right: Secondary Instance (Passive)\nMulti-AZ
+            component DynamoDB <<DB,database>> as Dynamo
+            note right: Base NoSQL\nPago por uso, escalado ideal para peaks.
+        }
+    }
+    
+    package "Almacenamiento" <<Storage>> {
+        component S3 as S3
+        note right: Archivos estáticos,\ncapacidad ilimitada, cifrado
+    }
+    
+    package "Seguridad y Monitoreo" <<Security>> {
+        component CloudWatch as Monitoring
+        component XRay as XRay
+        component Cognito as Cognito
+        note bottom: Monitoreo y logs de rendimiento
+    }
+
+    package "Resiliencia" {
+      component MessageBroker <<Broker>> as Broker
+      note right: SQS + SNS / EventBridge\nDesacopla la comunicación
+      component DLQ as DLQ
+      note right: Dead Letter Queue\npara mensajes fallidos
+    }
+    
+    package "Backups" <<Backup>> {
+        component AWSBackup as BackupService
+        note right: Copias de seguridad automáticas de RDS
+    }
+}
+
+' Flujo principal
+Usuario --> Route53 : Petición DNS
+Route53 --> APIGW : Resuelve a la API
+APIGW --> ALB : Enrutamiento de peticiones
+ALB --> ECS : Distribuye el tráfico a los contenedores
+APIGW --> Cognito : /login
+APIGW --> ReservationService : CRUD /reservations
+
+' Conexión híbrida
+VPN .[#34495E,dashed]. LegacySystem : Conexión segura
+
+' Flujo de la aplicación
+ReservationService --> Broker : Reservation.Created
+Broker --> NotificationService : consume
+ReservationService --> Postgres : CRUD reservas
+UserService --> Postgres : CRUD usuarios
+SpaceService --> Dynamo : CRUD inventario
+SpaceService --> S3 : GET /archivos
+LegacyAccessService --> LocalDB : Acceso a datos legacy
+
+' Resiliencia y Observabilidad
+Postgres_Replica -[#566573,dashed]-> Postgres : Replica
+NotificationService ..> Broker : Fallback/Retry
+Broker ..> DLQ : Mensaje fallido
+BackupService --> Postgres : Backup
+ReservationService ..> XRay : Traza de solicitud
+APIGW ..> XRay : Traza de solicitud
+
+' Monitoreo
+APIGW --> Monitoring : Métricas/Logs
+Microservicios --> Monitoring
+Bases_de_Datos --> Monitoring
+APIGW --> Monitoring
+Cognito --> Monitoring
+Backups --> Monitoring
+
+legend left
+  |= Componentes =|
+  |<color:#2980B9>API Gateway</color>|Gateway de API|
+  |<color:#D4AC0D>Microservicios</color>|Lógica de negocio, serverless/contenedores|
+  |<color:#27AE60>Message Broker</color>|Comunicación asíncrona, desacoplada|
+  |<color:#566573>Bases de Datos</color>|RDS (transaccional) y DynamoDB (NoSQL)|
+  |<color:#EB984E>Backups</color>|Copia de seguridad y retención de datos|
+  |<color:#3498DB>Almacenamiento</color>|Archivos estáticos, S3|
+  |<color:#1ABC9C>Seguridad y Monitoreo</color>|IAM, VPC, CloudWatch, X-Ray|
+  |<color:#34495E>On-Premise</color>|Infraestructura local|
+  |<color:#148F77>DNS</color>|Resolución de nombres de dominio|
+  |<color:#F1C40F>Compute</color>|Servicios de cómputo (EC2, ECS)|
+endlegend
+@enduml
